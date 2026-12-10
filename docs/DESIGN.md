@@ -158,10 +158,9 @@ class Message:
     role: Literal["system", "user", "assistant"]
     content: str
 
+
 class LLMProvider(Protocol):
-    async def complete(
-        self, messages: Sequence[Message], *, model: str, api_key: SecretStr
-    ) -> str:
+    async def complete(self, messages: Sequence[Message], *, model: str, api_key: SecretStr) -> str:
         """Возвращает текст ответа модели. Бросает подклассы ProviderError."""
 ```
 
