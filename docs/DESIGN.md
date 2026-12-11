@@ -239,6 +239,8 @@ classDiagram
 | `REVIEW_REQUEST_DEADLINE_SECONDS` | 300 | Общий дедлайн запроса, включая ожидание и повторы |
 | `REVIEW_LOG_LEVEL` | INFO | Уровень логирования |
 
+Для настройки весов используются переменные `REVIEW_RISK_WEIGHTS__LOW`, `REVIEW_RISK_WEIGHTS__MEDIUM`, `REVIEW_RISK_WEIGHTS__HIGH` и `REVIEW_RISK_WEIGHTS__CRITICAL`. Каждый вес задаётся отдельно в диапазоне [0, 1).
+
 Лимиты и таймауты положительны. Для повторов при временных сбоях допустим и ноль. Веса серьёзности задаются в `Settings` (см. § 6.5).
 
 ## 6. Алгоритм обработки запроса
