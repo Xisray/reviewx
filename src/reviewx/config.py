@@ -1,33 +1,11 @@
 """Service configuration loaded once per application instance."""
 
-from typing import Annotated, Literal
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, PositiveFloat, PositiveInt
+from pydantic import NonNegativeInt, PositiveFloat, PositiveInt
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from reviewx.domain.models import Severity
-
-type Weight = Annotated[float, Field(ge=0, lt=1)]
-
-
-class RiskWeights(BaseModel):
-    """Risk contribution per severity at full confidence."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    low: Weight = 0.05
-    medium: Weight = 0.15
-    high: Weight = 0.35
-    critical: Weight = 0.6
-
-    def __getitem__(self, severity: Severity) -> float:
-        """Return the configured weight for a finding."""
-        return {
-            Severity.LOW: self.low,
-            Severity.MEDIUM: self.medium,
-            Severity.HIGH: self.high,
-            Severity.CRITICAL: self.critical,
-        }[severity]
+from reviewx.domain.risk import RiskWeights
 
 
 class Settings(BaseSettings):
