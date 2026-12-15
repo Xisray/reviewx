@@ -25,6 +25,18 @@ export REVIEW_RISK_WEIGHTS__HIGH=0.4
 
 При недопустимом значении приложение завершит запуск с ошибкой. Ключ провайдера передаётся только в запросе на ревью.
 
+## Провайдеры LLM
+
+Реализованы адаптеры для будущего `POST /api/review`. В поле `model` указывается идентификатор модели, доступной по ключу выбранного провайдера.
+
+| `provider` | API | Что передавать в `api_key` |
+|---|---|---|
+| `openai` | [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) | Ключ OpenAI API для модели GPT с поддержкой JSON mode |
+| `gemini` | [Google Gemini, совместимый с OpenAI API](https://ai.google.dev/gemini-api/docs/openai) | Ключ Gemini API |
+| `anthropic` | [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create) | Ключ Anthropic API |
+
+Для GPT нужен [доступ к OpenAI API](https://developers.openai.com/api/docs/quickstart). Подписка ChatGPT и использование API оплачиваются отдельно. Для Gemini запросы идут непосредственно в Google. В тестах используются фиктивные ключи и HTTP-ответы.
+
 ## Проверки
 
 ```bash

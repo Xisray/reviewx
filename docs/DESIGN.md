@@ -43,7 +43,7 @@ flowchart LR
         SVC["application: ReviewService, промпты"]
         DOM["domain: diff, модели, risk, annotate"]
         PORT{{"Порт LLMProvider"}}
-        ADP["adapters: OpenAIProvider, AnthropicProvider"]
+        ADP["adapters: OpenAIProvider, GeminiProvider, AnthropicProvider"]
     end
     API --> SVC
     SVC --> DOM
@@ -85,9 +85,11 @@ src/reviewx/
 │   ├── risk.py              # calculate_risk
 │   └── annotate.py          # annotate_diff
 └── adapters/llm/
+    ├── transport.py         # один HTTP-вызов и классификация ошибок
+    ├── gemini.py            # GeminiProvider
     ├── openai.py            # OpenAIProvider
     ├── anthropic.py         # AnthropicProvider
-    └── factory.py           # get_provider(name)
+    └── factory.py           # provider_factory(client) → get_provider(name)
 tests/{unit,integration}/
 ```
 
@@ -112,7 +114,7 @@ tests/{unit,integration}/
 }
 ```
 
-Поддерживаемые провайдеры в версии 1: `openai`, `anthropic`. Адрес API провайдера задаётся в коде адаптера и **не принимается от клиента** (иначе сервис можно использовать для запросов на произвольные адреса, то есть SSRF).
+Поддерживаемые провайдеры в версии 1: `openai`, `gemini`, `anthropic`. Адрес API провайдера задаётся в коде адаптера и **не принимается от клиента** (иначе сервис можно использовать для запросов на произвольные адреса, то есть SSRF).
 
 **Ответ 200:**
 
@@ -142,6 +144,7 @@ tests/{unit,integration}/
 | Нарушена схема запроса (нет поля, неизвестный провайдер) | 422 | `validation_error` |
 | Diff не удалось разобрать или в нём нет изменённых строк | 400 | `invalid_diff` |
 | Diff больше лимита | 413 | `diff_too_large` |
+| Провайдер отклонил параметры запроса | 502 | `llm_request_rejected` |
 | Провайдер отклонил ключ | 401 | `llm_auth_failed` |
 | Лимит запросов у провайдера | 429 | `llm_rate_limited` |
 | Таймаут вызова провайдера или истечение общего дедлайна | 504 | `llm_timeout` |
@@ -166,7 +169,9 @@ class LLMProvider(Protocol):
 
 Ключ передаётся при каждом вызове, поэтому адаптеры не хранят секреты и разделяют один `httpx.AsyncClient`. Ошибки порта: `ProviderAuthError`, `ProviderRateLimitError`, `ProviderTimeoutError`, `ProviderUnavailableError` (общий предок `ProviderError`). Адаптеры переводят в них ответы и исключения `httpx`. У временных ошибок (лимит, таймаут, недоступность) есть общий класс `TransientProviderError`. Ошибка авторизации наследуется напрямую от `ProviderError`. Исчерпание попыток исправить ответ модели обозначает отдельное исключение `LLMResponseError`.
 
-Адаптер OpenAI вызывает Chat Completions с `response_format={"type": "json_object"}`. Адаптер Anthropic вызывает Messages API (системное сообщение выделяется в параметр `system`, указывается `max_tokens`). Остальная логика (промпт, повторы, валидация) общая и находится в `ReviewService`.
+Адаптер OpenAI вызывает Chat Completions с `response_format={"type": "json_object"}`. Адаптер Gemini использует тот же формат через совместимый адрес Google с отдельным ключом Gemini API. Адаптер Anthropic вызывает Messages API (системное сообщение выделяется в параметр `system`, указывается `max_tokens`). Остальная логика (промпт, повторы, валидация) общая и находится в `ReviewService`.
+
+При запуске FastAPI создаёт общий `httpx.AsyncClient` и передаёт его в `provider_factory`. Фабрика возвращает функцию выбора адаптера по имени. При остановке приложения клиент закрывается. Заголовки с ключом задаются на один вызов, переходы по редиректам отключены. Если провайдер отклонил параметры (например, неизвестную модель), адаптер поднимает `ProviderRequestError` без автоматического повтора. Повреждённая оболочка ответа означает `ProviderUnavailableError`. Текст модели внутри корректной оболочки проверяет сервис.
 
 ### 4.3 Внедрение зависимостей
 
@@ -181,6 +186,7 @@ classDiagram
         +complete(messages, model, api_key) str
     }
     class OpenAIProvider
+    class GeminiProvider
     class AnthropicProvider
     class ReviewService {
         +review(command) ReviewResult
@@ -208,6 +214,7 @@ classDiagram
         +meta: ReviewMeta
     }
     LLMProvider <|.. OpenAIProvider
+    LLMProvider <|.. GeminiProvider
     LLMProvider <|.. AnthropicProvider
     ReviewService --> LLMProvider
     ReviewService ..> ReviewCommand
@@ -217,7 +224,7 @@ classDiagram
 
 Перечисления (`StrEnum`):
 
-- `ProviderName`: `openai`, `anthropic`.
+- `ProviderName`: `openai`, `gemini`, `anthropic`.
 - `Language`: `python` (по умолчанию).
 - `Severity`: `low`, `medium`, `high`, `critical`.
 - `Category`: `bug`, `security`, `performance`, `maintainability`, `style`.
