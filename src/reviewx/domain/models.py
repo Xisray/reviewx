@@ -10,6 +10,7 @@ class ProviderName(StrEnum):
     """Supported LLM providers."""
 
     OPENAI = "openai"
+    GEMINI = "gemini"
     ANTHROPIC = "anthropic"
 
 

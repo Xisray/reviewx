@@ -27,6 +27,10 @@ class ProviderAuthError(ProviderError):
     """The provider rejected the credentials."""
 
 
+class ProviderRequestError(ProviderError):
+    """The provider rejected the request for a non-transient reason."""
+
+
 class TransientProviderError(ProviderError):
     """A temporary failure eligible for a retry with unchanged messages."""
 
