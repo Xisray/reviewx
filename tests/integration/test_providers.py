@@ -20,8 +20,9 @@ from reviewx.application.ports import (
     ProviderTimeoutError,
     ProviderUnavailableError,
 )
+from reviewx.application.review_service import ReviewService
 from reviewx.config import Settings
-from reviewx.domain.models import ProviderName
+from reviewx.domain.models import ProviderName, ReviewCommand
 from reviewx.main import create_app
 
 pytestmark = pytest.mark.anyio
@@ -208,3 +209,42 @@ async def test_app_lifespan(respx_mock: respx.MockRouter) -> None:
         assert route.calls.last.request.extensions["timeout"]["read"] == 12.5
     with pytest.raises(RuntimeError, match="closed"):
         await provider.complete(MESSAGES, model="test", api_key=KEY)
+
+
+@pytest.mark.parametrize("name", list(ProviderName))
+async def test_review_with_correction(name: ProviderName, respx_mock: respx.MockRouter) -> None:
+    """Use the live app factory with a malformed model reply followed by a valid one."""
+    diff = "--- /dev/null\n+++ b/app.py\n@@ -0,0 +1 @@\n+value = 1\n"
+    command = ReviewCommand(diff=diff, provider=name, model="test-model", api_key=KEY)
+    finding = {
+        "file": "app.py",
+        "line": 1,
+        "category": "bug",
+        "severity": "medium",
+        "message": "Check value",
+        "confidence": 0.8,
+    }
+    replies = ["{}", json.dumps({"comments": [finding]})]
+    responses = [
+        httpx.Response(
+            200,
+            json={"content": [{"type": "text", "text": text}]}
+            if name == ANTHROPIC
+            else {"choices": [{"message": {"content": text}}]},
+        )
+        for text in replies
+    ]
+    route = respx_mock.post(URLS[name]).mock(side_effect=responses)
+    app = create_app(Settings(max_attempts=2))
+    async with app.router.lifespan_context(app):
+        service: ReviewService = app.state.review_service
+        result = await service.review(command)
+    assert route.call_count == result.meta.attempts == 2
+    assert result.meta.provider == name
+    assert result.annotated_diff == diff + "#REVIEW [MEDIUM][bug] Check value\n"
+    assert result.risk_score == pytest.approx(0.12)
+    initial, corrected = [json.loads(c.request.content) for c in route.calls]
+    assert corrected["messages"][:-2] == initial["messages"]
+    assert corrected["messages"][-2] == {"role": "assistant", "content": "{}"}
+    assert "$.comments" in corrected["messages"][-1]["content"]
+    assert KEY.get_secret_value() not in json.dumps(corrected)

@@ -8,6 +8,7 @@ from fastapi import FastAPI
 
 from reviewx.adapters.llm.factory import provider_factory
 from reviewx.api.routes import router
+from reviewx.application.review_service import ReviewService
 from reviewx.config import Settings
 
 
@@ -16,6 +17,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings: Settings = app.state.settings
     async with httpx.AsyncClient(timeout=settings.llm_timeout_seconds) as client:
         app.state.get_provider = provider_factory(client)
+        app.state.review_service = ReviewService(app.state.get_provider, settings)
         yield
 
 
