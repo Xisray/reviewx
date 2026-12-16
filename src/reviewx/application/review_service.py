@@ -1,0 +1,167 @@
+"""Coordinate a complete stateless review across independent diff chunks."""
+
+import asyncio
+import json
+from asyncio import sleep
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from pydantic import ValidationError
+
+from reviewx.application.ports import (
+    LLMProvider,
+    LLMResponseError,
+    Message,
+    ProviderError,
+    ProviderTimeoutError,
+    TransientProviderError,
+)
+from reviewx.application.prompts import build_messages, correction_messages
+from reviewx.config import Settings
+from reviewx.domain.annotate import annotate_diff
+from reviewx.domain.chunking import DiffChunk, split_diff
+from reviewx.domain.diff import ParsedDiff, parse_diff
+from reviewx.domain.models import (
+    LLMResponse,
+    ProviderName,
+    ReviewCommand,
+    ReviewComment,
+    ReviewMeta,
+    ReviewResult,
+)
+from reviewx.domain.risk import calculate_risk
+
+
+@dataclass(frozen=True, slots=True)
+class _ChunkResult:
+    comments: tuple[ReviewComment, ...]
+    attempts: int
+    dropped: int
+
+
+def _validate_response(response: str) -> LLMResponse:
+    text = response.strip()
+    opening, separator, body = text.partition("\n")
+    if separator and opening.strip().lower() in {"```json", "```"} and body.endswith("```"):
+        text = body[:-3].strip()
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        raise
+    except (RecursionError, ValueError):
+        # Excessive nesting or oversized integers also require a corrected reply.
+        raise json.JSONDecodeError("Invalid JSON", "", 0) from None
+    return LLMResponse.model_validate(data)
+
+
+class ReviewService:
+    """Run reviews with independent concurrency and retry budgets per request."""
+
+    def __init__(
+        self, get_provider: Callable[[ProviderName], LLMProvider], settings: Settings
+    ) -> None:
+        """Bind the provider factory and immutable application settings."""
+        self._get_provider = get_provider
+        self._settings = settings
+
+    async def review(self, command: ReviewCommand) -> ReviewResult:
+        """Validate, review and annotate the full patch within one deadline.
+
+        Raises:
+            InvalidDiffError: No valid Python changes were found.
+            DiffTooLargeError: The input or a single rendered line exceeds its limit.
+            ProviderError: A provider failed or the request deadline expired.
+            LLMResponseError: A chunk exhausted its model response attempts.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._settings.request_deadline_seconds
+        try:
+            async with asyncio.timeout_at(deadline):
+                diff = parse_diff(command.diff, max_diff_bytes=self._settings.max_diff_bytes)
+                chunks = split_diff(diff, max_chunk_bytes=self._settings.max_chunk_bytes)
+                if loop.time() >= deadline:
+                    raise ProviderTimeoutError
+                results = await self._review_chunks(command, chunks)
+                result = self._merge(command, diff, results)
+                if loop.time() >= deadline:
+                    raise ProviderTimeoutError
+                return result
+        except TimeoutError:
+            raise ProviderTimeoutError from None
+
+    async def _review_chunks(
+        self, command: ReviewCommand, chunks: tuple[DiffChunk, ...]
+    ) -> list[_ChunkResult]:
+        provider = self._get_provider(command.provider)
+        pending = enumerate(chunks)
+        completed: dict[int, _ChunkResult] = {}
+
+        async def worker() -> None:
+            # Advancing the shared iterator never yields to another worker.
+            for index, chunk in pending:
+                completed[index] = await self._review_chunk(provider, command, chunk)
+
+        try:
+            async with asyncio.TaskGroup() as group:
+                for _ in range(min(len(chunks), self._settings.max_concurrency)):
+                    group.create_task(worker())
+        except* (ProviderError, LLMResponseError) as failures:
+            # TaskGroup has already cancelled and joined all sibling workers.
+            raise failures.exceptions[0] from None
+        return [completed[index] for index in range(len(chunks))]
+
+    async def _review_chunk(
+        self, provider: LLMProvider, command: ReviewCommand, chunk: DiffChunk
+    ) -> _ChunkResult:
+        messages = build_messages(chunk, language=command.language)
+        retries = 0
+        answers = 0
+        while True:
+            try:
+                response = await self._complete(provider, command, messages)
+            except TransientProviderError:
+                if retries >= self._settings.max_provider_retries:
+                    raise
+                await sleep(2**retries)
+                retries += 1
+                continue
+
+            answers += 1
+            try:
+                review = _validate_response(response)
+            except (json.JSONDecodeError, ValidationError) as error:
+                if answers >= self._settings.max_attempts:
+                    raise LLMResponseError from None
+                messages = correction_messages(messages, response, error)
+                continue
+
+            accepted = chunk.filter_comments(review.comments)
+            return _ChunkResult(accepted, answers + retries, len(review.comments) - len(accepted))
+
+    async def _complete(
+        self, provider: LLMProvider, command: ReviewCommand, messages: tuple[Message, ...]
+    ) -> str:
+        try:
+            async with asyncio.timeout(self._settings.llm_timeout_seconds):
+                return await provider.complete(
+                    messages, model=command.model, api_key=command.api_key
+                )
+        except TimeoutError:
+            raise ProviderTimeoutError from None
+
+    def _merge(
+        self, command: ReviewCommand, diff: ParsedDiff, results: list[_ChunkResult]
+    ) -> ReviewResult:
+        comments = tuple(comment for result in results for comment in result.comments)
+        return ReviewResult(
+            comments=comments,
+            annotated_diff=annotate_diff(diff, comments),
+            risk_score=calculate_risk(comments, self._settings.risk_weights),
+            meta=ReviewMeta(
+                provider=command.provider,
+                model=command.model,
+                chunks=len(results),
+                attempts=sum(result.attempts for result in results),
+                dropped_comments=sum(result.dropped for result in results),
+            ),
+        )
