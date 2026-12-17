@@ -7,6 +7,7 @@ import httpx
 from fastapi import FastAPI
 
 from reviewx.adapters.llm.factory import provider_factory
+from reviewx.api.errors import register_error_handlers
 from reviewx.api.routes import router
 from reviewx.application.review_service import ReviewService
 from reviewx.config import Settings
@@ -25,5 +26,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     """Create a ReviewX application with its HTTP routes."""
     app = FastAPI(title="ReviewX", lifespan=_lifespan)
     app.state.settings = settings if settings is not None else Settings()
+    register_error_handlers(app)
     app.include_router(router)
     return app
