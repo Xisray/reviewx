@@ -64,6 +64,9 @@ async def _handle_error(request: Request, exc: Exception) -> JSONResponse:
         }.get(exc.status_code, _Error(exc.status_code, "http_error", "HTTP request failed."))
     else:
         error = next(_ERRORS[cls] for cls in type(exc).__mro__ if cls in _ERRORS)
+    # Starlette generates unhandled 500 responses outside user middleware.
+    if error.status == 500:
+        headers = {"X-Request-ID": request.state.request_id}
     body = ErrorResponse(error=ErrorDetail(code=error.code, message=error.message))
     return JSONResponse(body.model_dump(), status_code=error.status, headers=headers)
 

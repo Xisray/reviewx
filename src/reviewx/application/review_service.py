@@ -30,6 +30,7 @@ from reviewx.domain.models import (
     ReviewResult,
 )
 from reviewx.domain.risk import calculate_risk
+from reviewx.telemetry import LOCAL_TELEMETRY, Telemetry
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,11 +59,15 @@ class ReviewService:
     """Run reviews with independent concurrency and retry budgets per request."""
 
     def __init__(
-        self, get_provider: Callable[[ProviderName], LLMProvider], settings: Settings
+        self,
+        get_provider: Callable[[ProviderName], LLMProvider],
+        settings: Settings,
+        telemetry: Telemetry = LOCAL_TELEMETRY,
     ) -> None:
         """Bind the provider factory and immutable application settings."""
         self._get_provider = get_provider
         self._settings = settings
+        self._telemetry = telemetry
 
     async def review(self, command: ReviewCommand) -> ReviewResult:
         """Validate, review and annotate the full patch within one deadline.
@@ -77,8 +82,11 @@ class ReviewService:
         deadline = loop.time() + self._settings.request_deadline_seconds
         try:
             async with asyncio.timeout_at(deadline):
-                diff = parse_diff(command.diff, max_diff_bytes=self._settings.max_diff_bytes)
-                chunks = split_diff(diff, max_chunk_bytes=self._settings.max_chunk_bytes)
+                with self._telemetry.stage("review.parse"):
+                    diff = parse_diff(command.diff, max_diff_bytes=self._settings.max_diff_bytes)
+                with self._telemetry.stage("review.split") as span:
+                    chunks = split_diff(diff, max_chunk_bytes=self._settings.max_chunk_bytes)
+                    span.set_attribute("review.chunks", len(chunks))
                 if loop.time() >= deadline:
                     raise ProviderTimeoutError
                 results = await self._review_chunks(command, chunks)
@@ -99,7 +107,9 @@ class ReviewService:
         async def worker() -> None:
             # Advancing the shared iterator never yields to another worker.
             for index, chunk in pending:
-                completed[index] = await self._review_chunk(provider, command, chunk)
+                with self._telemetry.stage("review.chunk") as span:
+                    span.set_attribute("review.chunk.index", index)
+                    completed[index] = await self._review_chunk(provider, command, chunk)
 
         try:
             async with asyncio.TaskGroup() as group:
@@ -116,36 +126,45 @@ class ReviewService:
         messages = build_messages(chunk, language=command.language)
         retries = 0
         answers = 0
+        retry_reason: str | None = None
         while True:
+            if retry_reason:
+                self._telemetry.retries.add(
+                    1, {"provider": command.provider.value, "reason": retry_reason}
+                )
             try:
                 response = await self._complete(provider, command, messages)
-            except TransientProviderError:
+            except TransientProviderError as exc:
                 if retries >= self._settings.max_provider_retries:
                     raise
+                retry_reason = type(exc).__name__
                 await sleep(2**retries)
                 retries += 1
                 continue
 
             answers += 1
             try:
-                review = _validate_response(response)
+                with self._telemetry.stage("review.validate"):
+                    review = _validate_response(response)
+                    accepted = chunk.filter_comments(review.comments)
             except (json.JSONDecodeError, ValidationError) as error:
                 if answers >= self._settings.max_attempts:
                     raise LLMResponseError from None
+                retry_reason = "invalid_response"
                 messages = correction_messages(messages, response, error)
                 continue
 
-            accepted = chunk.filter_comments(review.comments)
             return _ChunkResult(accepted, answers + retries, len(review.comments) - len(accepted))
 
     async def _complete(
         self, provider: LLMProvider, command: ReviewCommand, messages: tuple[Message, ...]
     ) -> str:
         try:
-            async with asyncio.timeout(self._settings.llm_timeout_seconds):
-                return await provider.complete(
-                    messages, model=command.model, api_key=command.api_key
-                )
+            with self._telemetry.stage("llm.complete", provider=command.provider.value):
+                async with asyncio.timeout(self._settings.llm_timeout_seconds):
+                    return await provider.complete(
+                        messages, model=command.model, api_key=command.api_key
+                    )
         except TimeoutError:
             raise ProviderTimeoutError from None
 
@@ -153,10 +172,14 @@ class ReviewService:
         self, command: ReviewCommand, diff: ParsedDiff, results: list[_ChunkResult]
     ) -> ReviewResult:
         comments = tuple(comment for result in results for comment in result.comments)
+        with self._telemetry.stage("review.risk"):
+            risk = calculate_risk(comments, self._settings.risk_weights)
+        with self._telemetry.stage("review.annotate"):
+            annotated = annotate_diff(diff, comments)
         return ReviewResult(
             comments=comments,
-            annotated_diff=annotate_diff(diff, comments),
-            risk_score=calculate_risk(comments, self._settings.risk_weights),
+            annotated_diff=annotated,
+            risk_score=risk,
             meta=ReviewMeta(
                 provider=command.provider,
                 model=command.model,
