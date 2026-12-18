@@ -39,6 +39,7 @@ async def client(app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
 
 def _check_error(response: httpx.Response, status: int, code: str) -> None:
     assert response.status_code == status
+    assert len(response.headers["x-request-id"]) == 32
     body = response.json()
     assert body == {"error": {"code": code, "message": body["error"]["message"]}}
     assert body["error"]["message"]
