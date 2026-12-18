@@ -8,7 +8,7 @@
 
 ```bash
 uv sync --locked
-uv run uvicorn reviewx.main:create_app --factory --reload
+uv run uvicorn reviewx.main:create_app --factory --reload --no-access-log
 ```
 
 В другом терминале выполните `curl http://127.0.0.1:8000/health`. Ожидается ответ `{"status":"ok"}`. Документация API доступна по адресу http://127.0.0.1:8000/docs.
@@ -64,6 +64,27 @@ export REVIEW_RISK_WEIGHTS__HIGH=0.4
 | `anthropic` | [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create) | Ключ Anthropic API |
 
 Для GPT нужен [доступ к OpenAI API](https://developers.openai.com/api/docs/quickstart). Подписка ChatGPT и использование API оплачиваются отдельно. Для Gemini запросы идут непосредственно в Google. В тестах используются фиктивные ключи и HTTP-ответы.
+
+## Логи и OpenTelemetry
+
+В ответе сервиса заголовок `X-Request-ID` содержит новый идентификатор запроса. Найдите его в логе ReviewX по полю `request_id`. Поле `trace_id` связывает запись с трассой. При наличии корректного заголовка W3C `traceparent` сервис продолжает входящую трассу. По умолчанию в лог попадают итоговые записи запросов. Для подробностей по этапам задайте `REVIEW_LOG_LEVEL=DEBUG`. Флаг `--no-access-log` отключает отдельный журнал URL в Uvicorn.
+
+Без настроенного адреса коллектора экспорт отключён. Для экспорта трасс и метрик по OTLP/HTTP с Protobuf задайте перед запуском сервиса
+
+```bash
+export OTEL_SERVICE_NAME=reviewx
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+```
+
+SDK добавит к общему адресу пути `/v1/traces` и `/v1/metrics`. Если нужны разные адреса или только один сигнал, уберите общую переменную и задайте полный URL в `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` или `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`. Приложение завершает экспорт при штатной остановке.
+
+| Метрика | Содержание | Метки |
+|---|---|---|
+| `reviewx.http.requests` | Число HTTP-запросов | `route`, `status` |
+| `reviewx.llm.duration` | Гистограмма длительности отдельных вызовов LLM в секундах | `provider`, `outcome` |
+| `reviewx.llm.retries` | Число фактически начатых повторов | `provider`, `reason` |
+
+Трасса ревью включает разбор, разбиение, обработку каждой части, обращения к провайдеру, проверку ответа, оценку риска и разметку. Код, ключи, названия файлов, идентификатор модели и тела ответов не записываются в телеметрию ReviewX.
 
 ## Проверки
 
