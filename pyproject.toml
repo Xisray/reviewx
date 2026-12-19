@@ -26,6 +26,7 @@ build-backend = "uv_build"
 dev = [
     "anyio>=4.16.0",
     "mypy>=2.5.0",
+    "pre-commit>=4.7.0",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
     "pytest-socket>=0.8.1",

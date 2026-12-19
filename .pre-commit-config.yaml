@@ -1,1 +1,36 @@
-/nix/store/l4l9ggqhhpisn0g7671j0jdiy70waqjr-pre-commit-config.json
+minimum_pre_commit_version: "4.7.0"
+default_stages: [pre-commit]
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: Ruff lint
+        language: unsupported
+        entry: uv run --locked ruff check
+        pass_filenames: false
+        always_run: true
+      - id: ruff-format
+        name: Ruff format
+        language: unsupported
+        entry: uv run --locked ruff format --check
+        pass_filenames: false
+        always_run: true
+      - id: mypy
+        name: mypy strict
+        language: unsupported
+        entry: uv run --locked mypy --strict
+        pass_filenames: false
+        always_run: true
+      - id: pytest
+        name: pytest and coverage
+        language: unsupported
+        entry: uv run --locked pytest
+        pass_filenames: false
+        always_run: true
+      - id: docker
+        name: Build and smoke-test the API image
+        language: unsupported
+        entry: bash scripts/check-image.sh
+        stages: [manual]
+        pass_filenames: false
+        always_run: true
