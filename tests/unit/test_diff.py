@@ -110,3 +110,20 @@ def test_invalid_diff(patch: str) -> None:
     with pytest.raises(InvalidDiffError) as error:
         parse_diff(patch, max_diff_bytes=LIMIT)
     assert "secret" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "@@ -0,0 +1,2 @@\n+only one",
+        "@@ -0,0 +1 @@\n+one\n+extra",
+        "@@ -0,0 +0 @@\n+zero",
+        "@@ -0,0 +999999999999999999999999 @@\n+huge",
+        "@@ -0,0 +1 @@\n\\ No newline at end of file\n+one",
+        "@@ -0,0 +1 @@\n+one\n\\ No newline at end of file\n\\ No newline at end of file",
+    ],
+)
+def test_invalid_run(body: str) -> None:
+    """Check declared lengths, starting coordinates and marker placement."""
+    with pytest.raises(InvalidDiffError):
+        parse_diff(HEADER + body, max_diff_bytes=LIMIT)

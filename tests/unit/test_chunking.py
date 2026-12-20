@@ -60,3 +60,45 @@ def test_location_scope() -> None:
     others = (comment.model_copy(update={"file": "y.py"}), comment.model_copy(update={"line": 2}))
     assert first.filter_comments([*others, comment]) == (comment,)
     assert second.filter_comments([comment, *others]) == (others[1],)
+
+
+def test_large_insertion() -> None:
+    """Preserve UTF-8 bytes and addresses across batches and six-digit numbers."""
+    path = "код.py"
+    header = f"### FILE: {path}\n"
+    patch = f"--- a/{path}\r\n+++ b/{path}\r\n@@ -99998,0 +99999,4100 @@\r\n"
+    patch += "+тест\r\n" * 4099 + "+++ last"
+    diff = parse_diff(patch, max_diff_bytes=500_000)
+    limit = 32_000
+    chunks = split_diff(diff, max_chunk_bytes=limit)
+    assert all(c.text.startswith(header) and len(c.text.encode()) <= limit for c in chunks)
+    assert header + "\n".join(c.text[len(header) :] for c in chunks) == diff.render()
+    assert sum(len(c.added_lines) for c in chunks) == 4100
+    assert (path, 99999) in chunks[0].added_lines
+    assert (path, 104098) in chunks[-1].added_lines
+    assert not chunks[0].added_lines & chunks[-1].added_lines
+    assert frozenset().union(*(c.added_lines for c in chunks)) == diff.added_lines
+
+
+@pytest.mark.parametrize("adding", [True, False])
+def test_single_run_limit(adding: bool) -> None:
+    """Fit exactly one rendered row, including its header, per part."""
+    body = "@@ -0,0 +1,2 @@\n+a\n+b" if adding else "@@ -1,2 +0,0 @@\n-a\n-b"
+    diff = parse_diff("--- a/x.py\n+++ b/x.py\n" + body, max_diff_bytes=100)
+    limit = len(HEADER + "    1 | +a")
+    first, second = split_diff(diff, max_chunk_bytes=limit)
+    assert first.text + "\n" + second.text.removeprefix(HEADER) == diff.render()
+    assert first.added_lines | second.added_lines == diff.added_lines
+    for size in (limit - 1, len(HEADER)):
+        with pytest.raises(DiffTooLargeError):
+            split_diff(diff, max_chunk_bytes=size)
+
+
+def test_mixed_chunk_addresses() -> None:
+    """Deletions consume bytes, context consumes numbers, only additions accept findings."""
+    patch = "--- a/x.py\n+++ b/x.py\n@@ -30,4 +30,4 @@\n a\n-b\n-c\n+d\n e\n+f"
+    diff = parse_diff(patch, max_diff_bytes=1000)
+    chunks = split_diff(diff, max_chunk_bytes=len(HEADER + "   30 |  a\n      | -b"))
+    assert [set(chunk.added_lines) for chunk in chunks] == [set(), {("x.py", 31)}, {("x.py", 33)}]
+    assert ("x.py", 32) not in chunks[-1].added_lines
+    assert HEADER + "\n".join(c.text.removeprefix(HEADER) for c in chunks) == diff.render()

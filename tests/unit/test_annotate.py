@@ -53,3 +53,11 @@ def test_ignore_unaddressable_comments() -> None:
     diff = parse_diff(PATCH, max_diff_bytes=1000)
     assert annotate_diff(diff, []) == PATCH
     assert annotate_diff(diff, [COMMENT.model_copy(update={"line": 1})]) == PATCH
+
+
+def test_sparse_insertion() -> None:
+    """Place a note at a nonzero offset without adding a trailing newline."""
+    original = "--- a/x.py\r\n+++ b/x.py\r\n@@ -50,0 +51,3 @@\r\n+a\r\n+b\r\n+c"
+    diff = parse_diff(original, max_diff_bytes=1000)
+    note = COMMENT.model_copy(update={"line": 53, "suggestion": None})
+    assert annotate_diff(diff, [note]) == original + "\r\n#REVIEW [HIGH][bug] Missing check"
