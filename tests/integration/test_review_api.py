@@ -89,6 +89,8 @@ async def test_review(
         (BODY | {"provider": "unknown"}, 422, "validation_error"),
         (BODY | {"language": "java"}, 422, "validation_error"),
         (BODY | {"base_url": "https://example.org"}, 422, "validation_error"),
+        (BODY | {"model": "model-" + KEY}, 422, "validation_error"),
+        (BODY | {"diff": DIFF.replace("private_code", KEY)}, 422, "validation_error"),
         (BODY | {"diff": ""}, 422, "validation_error"),
         (BODY | {"diff": "private_code"}, 400, "invalid_diff"),
         (BODY | {"diff": "я" * 101}, 413, "diff_too_large"),
@@ -216,3 +218,31 @@ async def test_multiple_chunks(app: FastAPI, respx_mock: respx.MockRouter) -> No
     assert [item["line"] for item in data["comments"]] == [1, 2]
     assert data["meta"]["chunks"] == data["meta"]["attempts"] == route.call_count == 2
     assert data["risk_score"] == pytest.approx(0.84)
+
+
+@pytest.mark.parametrize("field", ["message", "suggestion", "malformed"])
+async def test_echoed_key(
+    client: httpx.AsyncClient,
+    respx_mock: respx.MockRouter,
+    field: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Reject reflected credentials before returning or retrying the upstream reply."""
+    finding = {
+        "file": "app.py",
+        "line": 1,
+        "severity": "high",
+        "category": "bug",
+        "message": "Check the call",
+        "confidence": 0.9,
+        field: KEY,
+    }
+    text = json.dumps({"comments": [finding]})
+    if field == "suggestion":
+        text = text.replace("-", r"\u002d")
+    elif field == "malformed":
+        text = KEY
+    route = respx_mock.post(UPSTREAM).respond(json={"choices": [{"message": {"content": text}}]})
+    _check_error(await client.post(ENDPOINT, json=BODY), 502, "llm_invalid_response")
+    assert route.call_count == 1
+    assert KEY not in caplog.text

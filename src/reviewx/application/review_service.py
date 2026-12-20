@@ -40,7 +40,10 @@ class _ChunkResult:
     dropped: int
 
 
-def _validate_response(response: str) -> LLMResponse:
+def _validate_response(response: str, key: str) -> LLMResponse:
+    # Never include an echoed credential in a correction prompt.
+    if key in response:
+        raise LLMResponseError
     text = response.strip()
     opening, separator, body = text.partition("\n")
     if separator and opening.strip().lower() in {"```json", "```"} and body.endswith("```"):
@@ -52,7 +55,12 @@ def _validate_response(response: str) -> LLMResponse:
     except (RecursionError, ValueError):
         # Excessive nesting or oversized integers also require a corrected reply.
         raise json.JSONDecodeError("Invalid JSON", "", 0) from None
-    return LLMResponse.model_validate(data)
+    review = LLMResponse.model_validate(data)
+    # JSON escapes can conceal a credential in an otherwise valid finding.
+    for comment in review.comments:
+        if key in comment.message or key in (comment.suggestion or ""):
+            raise LLMResponseError
+    return review
 
 
 class ReviewService:
@@ -145,7 +153,7 @@ class ReviewService:
             answers += 1
             try:
                 with self._telemetry.stage("review.validate"):
-                    review = _validate_response(response)
+                    review = _validate_response(response, command.api_key.get_secret_value())
                     accepted = chunk.filter_comments(review.comments)
             except (json.JSONDecodeError, ValidationError) as error:
                 if answers >= self._settings.max_attempts:

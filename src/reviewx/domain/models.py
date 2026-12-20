@@ -56,6 +56,13 @@ class ReviewCommand(_ReviewModel):
     api_key: SecretStr = Field(min_length=1, exclude=True, repr=False)
     language: Language = Language.PYTHON
 
+    @model_validator(mode="after")
+    def _protect_reflected_fields(self) -> Self:
+        key = self.api_key.get_secret_value()
+        if key in self.diff or key in self.model:
+            raise ValueError("Credentials cannot appear in public fields")
+        return self
+
 
 class ReviewComment(_ReviewModel):
     """One finding at a line in the new version of a file."""
