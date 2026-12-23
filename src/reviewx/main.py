@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager, nullcontext
 
 import httpx
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from reviewx.adapters.llm.factory import provider_factory
 from reviewx.api.errors import register_error_handlers
@@ -37,6 +38,13 @@ def create_app(settings: Settings | None = None, *, telemetry: Telemetry | None 
     app.state.supplied_telemetry = telemetry
     app.state.telemetry = telemetry or LOCAL_TELEMETRY
     app.add_middleware(RequestTelemetry)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=app.state.settings.cors_origins,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type"],
+        expose_headers=["X-Request-ID"],
+    )
     register_error_handlers(app)
     app.include_router(router)
     return app

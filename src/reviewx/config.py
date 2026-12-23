@@ -24,3 +24,4 @@ class Settings(BaseSettings):
     request_deadline_seconds: PositiveFloat = 300
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     risk_weights: RiskWeights = RiskWeights()
+    cors_origins: tuple[str, ...] = ("http://localhost:5500", "http://127.0.0.1:5500")

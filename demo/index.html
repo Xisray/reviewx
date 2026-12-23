@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>API Demo</title>
+    <style>
+      :root {
+        --bg: #0d1117;
+        --panel: #161b22;
+        --text: #e6edf3;
+        --muted: #8b949e;
+        --border: #30363d;
+        --add: #12361f;
+        --del: #3f1d20;
+        --hunk: #132d4f;
+        --accent: #238636;
+        color-scheme: dark;
+      }
+      :root[data-theme="light"] {
+        --bg: #ffffff;
+        --panel: #f6f8fa;
+        --text: #1f2328;
+        --muted: #59636e;
+        --border: #d1d9e0;
+        --add: #dafbe1;
+        --del: #ffebe9;
+        --hunk: #ddf4ff;
+        --accent: #1f883d;
+        color-scheme: light;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 24px 16px;
+        background: var(--bg);
+        color: var(--text);
+        font:
+          14px/1.5 system-ui,
+          sans-serif;
+      }
+      main {
+        max-width: 900px;
+        margin: 0 auto;
+      }
+      header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+      h1 {
+        font-size: 20px;
+      }
+      h2 {
+        font-size: 16px;
+        margin-top: 24px;
+      }
+      label {
+        display: block;
+        margin: 12px 0 4px;
+        font-weight: 600;
+      }
+      input,
+      select,
+      textarea,
+      button {
+        width: 100%;
+        padding: 8px 10px;
+        font: inherit;
+        color: var(--text);
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+      }
+      textarea {
+        min-height: 160px;
+        resize: vertical;
+        font-family: ui-monospace, monospace;
+      }
+      button {
+        cursor: pointer;
+      }
+      #theme {
+        width: auto;
+      }
+      #send {
+        margin-top: 16px;
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #fff;
+        font-weight: 600;
+      }
+      #send:disabled {
+        opacity: 0.6;
+        cursor: wait;
+      }
+      #status {
+        color: var(--muted);
+      }
+      .box {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        overflow: auto;
+        max-height: 500px;
+        font:
+          13px/1.5 ui-monospace,
+          monospace;
+      }
+      pre.box {
+        padding: 12px;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .lines {
+        width: max-content;
+        min-width: 100%;
+      }
+      .line {
+        white-space: pre;
+        padding: 0 12px;
+        min-height: 1.5em;
+      }
+      .add {
+        background: var(--add);
+      }
+      .del {
+        background: var(--del);
+      }
+      .hunk {
+        background: var(--hunk);
+        color: var(--muted);
+      }
+      .file {
+        font-weight: 700;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>API Demo</h1>
+        <button id="theme" type="button">Сменить тему</button>
+      </header>
+
+      <form id="form">
+        <label for="diff">Diff: ссылка или текст</label>
+        <textarea
+          id="diff"
+          required
+          placeholder="https://.../changes.diff  или сам текст diff"
+        ></textarea>
+
+        <label for="provider">Провайдер</label>
+        <select id="provider">
+          <option value="openai">openai</option>
+          <option value="anthropic">anthropic</option>
+          <option value="gemini">gemini</option>
+        </select>
+
+        <label for="model">Модель</label>
+        <input id="model" type="text" required placeholder="название модели" />
+
+        <label for="api_key">API key</label>
+        <input id="api_key" type="password" required autocomplete="off" />
+
+        <button id="send" type="submit">Отправить</button>
+      </form>
+
+      <p id="status" aria-live="polite"></p>
+
+      <section id="jsonSection" hidden>
+        <h2>Ответ</h2>
+        <pre class="box" id="json"></pre>
+      </section>
+
+      <section id="diffSection" hidden>
+        <h2>Annotated diff</h2>
+        <div class="box"><div class="lines" id="rendered"></div></div>
+      </section>
+    </main>
+
+    <script>
+      // Адрес вашего API
+      const API_URL = "http://localhost:8000/api/review";
+
+      const $ = (id) => document.getElementById(id);
+
+      // Тема
+      function setTheme(theme) {
+        document.documentElement.dataset.theme = theme;
+        try {
+          localStorage.setItem("theme", theme);
+        } catch {}
+      }
+      try {
+        setTheme(localStorage.getItem("theme") || "dark");
+      } catch {}
+      $("theme").onclick = () =>
+        setTheme(
+          document.documentElement.dataset.theme === "dark" ? "light" : "dark",
+        );
+
+      // Если в поле ссылка, скачиваем текст по ней
+      async function getDiff(value) {
+        const url = value.trim();
+        if (!/^https?:\/\/\S+$/.test(url)) return value;
+        let res;
+        try {
+          res = await fetch(url);
+        } catch {
+          throw new Error(
+            "Не удалось скачать текст по ссылке (сеть или CORS). Вставьте текст вручную.",
+          );
+        }
+        if (!res.ok) throw new Error(`Ссылка вернула HTTP ${res.status}`);
+        return res.text();
+      }
+
+      function renderDiff(text) {
+        const lines = text
+          .replace(/\r\n/g, "\n")
+          .replace(/\n$/, "")
+          .split("\n");
+        let inHunk = false;
+        const nodes = lines.map((line, i) => {
+          // начало нового файла
+          if (
+            line.startsWith("diff --git") ||
+            (line.startsWith("--- ") &&
+              lines[i + 1]?.startsWith("+++ ") &&
+              lines[i + 2]?.startsWith("@@"))
+          ) {
+            inHunk = false;
+          }
+          let type = "";
+          if (line.startsWith("@@")) {
+            type = "hunk";
+            inHunk = true;
+          } else if (!inHunk && /^(diff --git|index |--- |\+\+\+ )/.test(line))
+            type = "file";
+          else if (line.startsWith("+")) type = "add";
+          else if (line.startsWith("-")) type = "del";
+
+          const div = document.createElement("div");
+          div.className = "line " + type;
+          div.textContent = line; // textContent: HTML из ответа не выполняется
+          return div;
+        });
+        $("rendered").replaceChildren(...nodes);
+      }
+
+      $("form").onsubmit = async (event) => {
+        event.preventDefault(); // поля не сбрасываются
+        $("send").disabled = true;
+        $("jsonSection").hidden = $("diffSection").hidden = true;
+        $("status").textContent = "Отправка…";
+
+        try {
+          const payload = {
+            diff: await getDiff($("diff").value),
+            provider: $("provider").value,
+            model: $("model").value.trim(),
+            api_key: $("api_key").value.trim(),
+          };
+
+          const res = await fetch(API_URL, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          const body = await res.text();
+          $("status").textContent = `HTTP ${res.status}`;
+
+          let data = null;
+          try {
+            data = JSON.parse(body);
+          } catch {}
+
+          $("json").textContent =
+            data !== null ? JSON.stringify(data, null, 2) : body;
+          $("jsonSection").hidden = false;
+
+          if (typeof data?.annotated_diff === "string") {
+            renderDiff(data.annotated_diff);
+            $("diffSection").hidden = false;
+          }
+        } catch (error) {
+          $("status").textContent = "Ошибка: " + error.message;
+        } finally {
+          $("send").disabled = false;
+        }
+      };
+    </script>
+  </body>
+</html>
