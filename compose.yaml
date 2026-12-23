@@ -1,0 +1,35 @@
+services:
+  api:
+    build: .
+    environment:
+      - REVIEW_CORS_ORIGINS
+    ports:
+      - "127.0.0.1:8000:8000"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+  demo:
+    image: docker.io/library/python:3.14-slim
+    command: ["python", "-m", "http.server", "8080", "--bind", "0.0.0.0", "--directory", "/site"]
+    user: "10001:10001"
+    ports:
+      - "127.0.0.1:5500:8080"
+    volumes:
+      - ./demo/index.html:/site/index.html:ro
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      api:
+        condition: service_healthy

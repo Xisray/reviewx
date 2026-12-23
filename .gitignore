@@ -12,3 +12,14 @@ wheels/
 .devenv/
 .direnv/
 .envrc
+
+# Local configuration and checks
+.env
+.env.*
+!.env.example
+.coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
